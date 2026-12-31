@@ -3,6 +3,9 @@
 ## Breaking changes
 - `TUSClientError.couldNotGetFileStatus` now includes an `underlyingError` for better diagnostics.
 
+## Bugfix
+- On iOS, uploading `Data` without a `preferredFileExtension` no longer reports a `fileError` when the upload finishes. For such uploads, `cancelAndDelete(id:)` and `removeCacheFor(id:)` no longer throw after they deleted the files
+
 # 3.7.0
 
 - Removed cocoapods support

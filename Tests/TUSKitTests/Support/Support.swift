@@ -17,6 +17,16 @@ func makeDirectoryIfNeeded(url: URL) throws {
     }
 }
 
+/// The folder in which the client puts a relative storage path.
+var defaultStorageDirectory: URL {
+#if os(macOS)
+    return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent(Bundle.main.bundleIdentifier ?? "")
+#else
+    return FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+#endif
+}
+
 func clearDirectory(dir: URL) {
     do {
         let names = try FileManager.default.contentsOfDirectory(atPath: dir.path)

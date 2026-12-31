@@ -155,6 +155,44 @@ final class TUSClient_RetryTests: XCTestCase {
         XCTAssert(receivedRequests.allSatisfy { $0.value(forHTTPHeaderField: "Authorization") == "Bearer token" })
     }
 
+    func testUploadIsReportedAsFinishedWhenOnlyTheLastResponseWasLost() throws {
+        prepareNetworkForInterruptedUpload(data: data, interruptedAt: data.count, testID: mockTestID)
+        
+        try upload(data: data)
+        
+        XCTAssertEqual(["POST", "PATCH", "HEAD"], receivedRequests.map(\.httpMethod))
+        XCTAssertEqual(1, tusDelegate.finishedUploads.count)
+        XCTAssertEqual(0, client.remainingUploads)
+        XCTAssert(try client.getStoredUploads().isEmpty)
+    }
+    
+    func testUploadIsReportedOnceWhenTheStatusCallFinishesAfterTheLastRequest() throws {
+        try resumeDuringLastRequest(requestDelay: 0.1, statusDelay: 0.4)
+    }
+    
+    func testUploadIsReportedOnceWhenTheStatusCallFinishesBeforeTheLastRequest() throws {
+        try resumeDuringLastRequest(requestDelay: 0.4, statusDelay: 0)
+    }
+    
+    func testUploadThatFinishedBeforeARelaunchIsReportedOnce() throws {
+        prepareFinishedStatusCall()
+        let patchIsRunning = prepareSlowPatch()
+        try client.upload(data: data)
+        wait(for: [patchIsRunning], timeout: 5)
+        client.stopAndCancelAll()
+        waitForStrayRequests()
+        XCTAssert(tusDelegate.finishedUploads.isEmpty)
+        
+        makeChunkedClient(chunkSize: 500 * 1024)
+        client.start()
+        waitForStrayRequests()
+        
+        XCTAssertEqual(["POST", "PATCH", "HEAD"], receivedRequests.map(\.httpMethod))
+        XCTAssertEqual(1, tusDelegate.finishedUploads.count)
+        XCTAssertEqual(0, client.remainingUploads)
+        XCTAssert(try client.getStoredUploads().isEmpty)
+    }
+    
     // MARK: - Cancelling
     
     func testCancelledUploadIsNotRetried() throws {
@@ -186,6 +224,35 @@ final class TUSClient_RetryTests: XCTestCase {
     }
 
     // MARK: - Private helper methods for uploading
+    
+    /// The server has the whole file.
+    private func prepareFinishedStatusCall(delay: TimeInterval = 0) {
+        let size = String(data.count)
+        MockURLProtocol.prepareResponse(for: "HEAD", testID: mockTestID) { _ in
+            MockURLProtocol.Response(status: 200, headers: ["Upload-Length": size, "Upload-Offset": size], data: nil, delay: delay)
+        }
+    }
+    
+    private func resumeDuringLastRequest(requestDelay: TimeInterval, statusDelay: TimeInterval) throws {
+        prepareFinishedStatusCall(delay: statusDelay)
+        let patchIsRunning = expectation(description: "Waiting for PATCH request")
+        let size = String(data.count)
+        MockURLProtocol.prepareResponse(for: "PATCH", testID: mockTestID) { _ in
+            patchIsRunning.fulfill()
+            return MockURLProtocol.Response(status: 204, headers: ["Upload-Offset": size], data: nil, delay: requestDelay)
+        }
+        
+        let id = try client.upload(data: data, preferredFileExtension: ".txt")
+        wait(for: [patchIsRunning], timeout: 5)
+        XCTAssert(try client.resume(id: id))
+        waitForStrayRequests()
+        
+        XCTAssertEqual(["POST", "PATCH", "HEAD"], receivedRequests.map(\.httpMethod))
+        XCTAssertEqual(1, tusDelegate.finishedUploads.count)
+        XCTAssert(tusDelegate.failedUploads.isEmpty)
+        XCTAssert(tusDelegate.fileErrors.isEmpty)
+        XCTAssertEqual(0, client.remainingUploads)
+    }
     
     /// Gives a test time to cancel a PATCH request while it is running.
     private func prepareSlowPatch() -> XCTestExpectation {

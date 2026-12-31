@@ -187,4 +187,24 @@ final class TUSClientInternalTests: XCTestCase {
         XCTAssertEqual(metaData.errorCount, 0)
         XCTAssertTrue(scheduler.allTasks.isEmpty)
     }
+    
+    func testStatusTaskReportsAFinishedUploadOnlyOnce() throws {
+        let metaData = try storeFiles()
+        metaData.uploadedRange = 0..<data.count
+        client.uploads[metaData.id] = metaData
+        let statusTask = StatusTask(api: TUSAPI(session: URLSession(configuration: .ephemeral)),
+                                    remoteDestination: metaData.uploadURL,
+                                    metaData: metaData,
+                                    files: files,
+                                    chunkSize: nil,
+                                    headerGenerator: HeaderGenerator(handler: nil))
+        
+        client.handleFinishedStatusTask(statusTask)
+        client.handleFinishedStatusTask(statusTask)
+        
+        let flush = expectation(description: "reporting queue flushed")
+        client.reportingQueue.async { flush.fulfill() }
+        waitForExpectations(timeout: 1)
+        XCTAssertEqual(1, tusDelegate.finishedUploads.count)
+    }
 }

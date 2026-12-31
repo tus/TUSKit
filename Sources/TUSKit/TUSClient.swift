@@ -710,6 +710,10 @@ extension TUSClient: SchedulerDelegate {
         }
         if statusTask.metaData.isFinished {
             _ = try? files.removeFileAndMetadata(statusTask.metaData) // If removing the file fails here, then it will be attempted again at next startup.
+            // The response to an upload request may have reported it already.
+            guard queue.sync(execute: { uploads[statusTask.metaData.id] != nil }) else { return }
+            // There are no response headers to report, because the response to the last upload request never reached us.
+            didFinishUpload(id: statusTask.metaData.id, url: statusTask.remoteDestination, context: statusTask.metaData.context, client: self, responseHeaders: nil)
         }
     }
     
@@ -738,6 +742,7 @@ extension TUSClient: SchedulerDelegate {
         queue.sync {
             self.uploads[id] = nil
         }
+        scheduler.cancelTask(by: id) // E.g. resume(id:) during the last request adds a second task for the same upload.
         headerGenerator.clearHeaders(for: id)
         reportingQueue.async {
             self.delegate?.didFinishUpload(id: id, url: url, context: context, client: self, responseHeaders: responseHeaders)

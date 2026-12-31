@@ -3,6 +3,9 @@
 ## Breaking changes
 - `TUSClientError.couldNotGetFileStatus` now includes an `underlyingError` for better diagnostics.
 
+## Bugfix
+- A cancelled upload is no longer stored again after it was deleted, and canceling no longer counts as a failed attempt
+
 # 3.7.0
 
 - Removed cocoapods support

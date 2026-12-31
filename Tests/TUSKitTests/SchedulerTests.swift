@@ -9,7 +9,8 @@ import XCTest
 @testable import TUSKit
 
 private final class TestTask: ScheduledTask {
-    func run(completed: @escaping TaskCompletion) {}
+    var onRun: ((@escaping TaskCompletion) -> Void)?
+    func run(completed: @escaping TaskCompletion) { onRun?(completed) }
     func cancel() {}
 }
 
@@ -30,5 +31,21 @@ final class SchedulerTests: XCTestCase {
         scheduler.cancelTasks([taskToCancel])
         XCTAssertEqual(scheduler.allTasks.count, 0)
     }
-   
+    
+    func testCancelledTaskDoesNotScheduleNewTasks() {
+        let task = TestTask()
+        let isRunning = expectation(description: "Waiting for task to run")
+        var complete: TaskCompletion?
+        task.onRun = { completed in
+            complete = completed
+            isRunning.fulfill()
+        }
+        scheduler.addTask(task: task)
+        waitForExpectations(timeout: 5)
+        
+        scheduler.cancelTasks([task])
+        complete?(.success([TestTask()]))
+        
+        XCTAssert(scheduler.allTasks.isEmpty)
+    }
 }

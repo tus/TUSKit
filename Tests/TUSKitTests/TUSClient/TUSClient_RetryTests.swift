@@ -88,7 +88,43 @@ final class TUSClient_RetryTests: XCTestCase {
         XCTAssert(tusDelegate.startedUploads.isEmpty)
     }
 
+    // MARK: - Cancelling
+    
+    func testDeletedUploadIsNotStoredAgainWhenItsRequestIsCancelled() throws {
+        let filePath = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).txt")
+        try data.write(to: filePath)
+        defer { try? FileManager.default.removeItem(at: filePath) }
+        let patchIsRunning = prepareSlowPatch()
+        
+        let id = try client.uploadFileAt(filePath: filePath)
+        wait(for: [patchIsRunning], timeout: 5)
+        XCTAssert(try client.cancelAndDelete(id: id))
+        waitForStrayRequests()
+        
+        XCTAssert(try client.getStoredUploads().isEmpty)
+        XCTAssert(tusDelegate.fileErrors.isEmpty)
+    }
+
     // MARK: - Private helper methods for uploading
+    
+    /// Gives a test time to cancel a PATCH request while it is running.
+    private func prepareSlowPatch() -> XCTestExpectation {
+        let patchIsRunning = expectation(description: "Waiting for PATCH request")
+        let size = String(data.count)
+        MockURLProtocol.prepareResponse(for: "PATCH", testID: mockTestID) { _ in
+            patchIsRunning.fulfill()
+            Thread.sleep(forTimeInterval: 0.3)
+            return MockURLProtocol.Response(status: 204, headers: ["Upload-Offset": size], data: nil)
+        }
+        return patchIsRunning
+    }
+    
+    /// Gives requests that should not be there time to show up.
+    private func waitForStrayRequests() {
+        let waited = expectation(description: "Waiting for stray requests")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { waited.fulfill() }
+        wait(for: [waited], timeout: 5)
+    }
 
     private func waitForUploadsToFinish(_ amount: Int = 1) {
         let uploadExpectation = expectation(description: "Waiting for upload to finished")

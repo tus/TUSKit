@@ -210,7 +210,10 @@ final class Files {
                 try FileManager.default.removeItem(at: uploadDataCachePath)
             }
 #if os(iOS)
-            try FileManager.default.removeItem(at: filePath)
+            // Data that was stored without a file extension is at metaDataCachePath, so it's gone already.
+            if fileName != metaDataCachePath.lastPathComponent {
+                try FileManager.default.removeItem(at: filePath)
+            }
 #endif
         }
     }

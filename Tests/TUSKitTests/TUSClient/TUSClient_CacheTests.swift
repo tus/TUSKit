@@ -18,9 +18,7 @@ final class TUSClient_CacheTests: XCTestCase {
         
         MockURLProtocol.reset(testID: mockTestID)
         
-        let docDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent(Bundle.main.bundleIdentifier ?? "")
-        fullStoragePath = docDir.appendingPathComponent(relativeStoragePath.absoluteString)
+        fullStoragePath = defaultStorageDirectory.appendingPathComponent(relativeStoragePath.absoluteString)
         
         clearDirectory(dir: fullStoragePath)
         
@@ -120,6 +118,7 @@ final class TUSClient_CacheTests: XCTestCase {
 
         contents = try FileManager.default.contentsOfDirectory(at: fullStoragePath, includingPropertiesForKeys: nil)
         XCTAssert(contents.isEmpty)
+        XCTAssert(tusDelegate.fileErrors.isEmpty)
     }
 
     private func waitForUploadsToFinish(_ amount: Int = 1) {

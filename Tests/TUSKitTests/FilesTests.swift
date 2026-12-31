@@ -34,8 +34,7 @@ final class FilesTests: XCTestCase {
             }
         }
             
-        let documentsDirectory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]    
-            .appendingPathComponent(Bundle.main.bundleIdentifier ?? "")
+        let documentsDirectory = defaultStorageDirectory
         let cacheDirectory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent(Bundle.main.bundleIdentifier ?? "")
         

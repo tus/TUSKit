@@ -134,12 +134,12 @@ final class TUSClient_UploadingTests: XCTestCase {
         // This means we can do a status call after. After which we measure if something will get chunked.
         prepareNetworkForFailingUploads(testID: mockTestID)
         let data = Fixtures.makeLargeData()
+        prepareNetworkForSuccesfulStatusCall(data: data, testID: mockTestID)
         let ids = try upload(data: data, shouldSucceed: false)
         
         // Now a file is created with a remote url. So next fetch means the client will perform a status call.
         // Let's retry uploading and make sure that status and 2 (not 1, because chunking) calls have been made.
         
-        prepareNetworkForSuccesfulStatusCall(data: data, testID: mockTestID)
         prepareNetworkForSuccesfulUploads(data: data, testID: mockTestID)
         resetReceivedRequests(testID: mockTestID)
 

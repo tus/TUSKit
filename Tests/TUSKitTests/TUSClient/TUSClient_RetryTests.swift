@@ -88,7 +88,87 @@ final class TUSClient_RetryTests: XCTestCase {
         XCTAssert(tusDelegate.startedUploads.isEmpty)
     }
 
+    // MARK: - Interrupted uploads
+
+    func testRetryContinuesFromTheOffsetOfTheServer() throws {
+        prepareNetworkForInterruptedUpload(data: data, interruptedAt: 3, testID: mockTestID)
+        
+        try upload(data: data)
+        
+        XCTAssertEqual(["POST", "PATCH", "HEAD", "PATCH"], receivedRequests.map(\.httpMethod))
+        XCTAssertEqual(["0", "3"], patchOffsets)
+        XCTAssertEqual(1, tusDelegate.startedUploads.count, "A retry should not report a new start")
+        XCTAssert(tusDelegate.failedUploads.isEmpty)
+    }
+    
+    func testRetryOfAChunkContinuesFromTheOffsetOfTheServer() throws {
+        makeChunkedClient(chunkSize: 2)
+        prepareNetworkForInterruptedUpload(data: data, interruptedAt: 3, testID: mockTestID)
+        
+        try upload(data: data)
+        
+        XCTAssertEqual(["0", "2", "3", "5"], patchOffsets)
+        XCTAssert(tusDelegate.failedUploads.isEmpty)
+    }
+    
+    func testRetryWithTheLargestChunkSize() throws {
+        makeChunkedClient(chunkSize: .max)
+        prepareNetworkForInterruptedUpload(data: data, interruptedAt: 3, testID: mockTestID)
+        
+        try upload(data: data)
+        
+        XCTAssertEqual(["0", "3"], patchOffsets)
+    }
+    
+    func testRetryLimitHoldsWhenOnlyTheStatusCallSucceeds() throws {
+        prepareNetworkForSuccesfulStatusCall(data: data, testID: mockTestID)
+        prepareNetworkForFailingUploads(testID: mockTestID)
+        
+        try upload(data: data, shouldSucceed: false)
+        
+        XCTAssertEqual(["POST", "PATCH", "HEAD", "PATCH", "HEAD", "PATCH"], receivedRequests.map(\.httpMethod))
+        XCTAssertEqual(1, tusDelegate.startedUploads.count)
+        XCTAssertEqual(1, tusDelegate.failedUploads.count)
+        XCTAssertEqual(0, client.remainingUploads)
+    }
+    
+    func testRetryLimitHoldsWhenTheServerLosesDataItConfirmed() throws {
+        makeChunkedClient(chunkSize: 2)
+        prepareNetworkForSuccesfulStatusCall(data: data, testID: mockTestID) // Always reports offset 0
+        MockURLProtocol.prepareResponse(for: "PATCH", testID: mockTestID) { headers in
+            let isFirstChunk = headers?["Upload-Offset"] == "0"
+            return MockURLProtocol.Response(status: isFirstChunk ? 204 : 500, headers: isFirstChunk ? ["Upload-Offset": "2"] : [:], data: nil)
+        }
+        
+        try upload(data: data, shouldSucceed: false)
+        
+        XCTAssertEqual(["0", "2"], patchOffsets)
+        XCTAssertEqual(1, tusDelegate.failedUploads.count)
+    }
+    
+    func testRetrySendsCustomHeadersWithTheStatusCall() throws {
+        prepareNetworkForInterruptedUpload(data: data, interruptedAt: 3, testID: mockTestID)
+        
+        try upload(data: data, customHeaders: ["Authorization": "Bearer token"])
+        
+        XCTAssertEqual(4, receivedRequests.count)
+        XCTAssert(receivedRequests.allSatisfy { $0.value(forHTTPHeaderField: "Authorization") == "Bearer token" })
+    }
+
     // MARK: - Cancelling
+    
+    func testCancelledUploadIsNotRetried() throws {
+        prepareNetworkForSuccesfulStatusCall(data: data, testID: mockTestID)
+        let patchIsRunning = prepareSlowPatch()
+        
+        let id = try client.upload(data: data)
+        wait(for: [patchIsRunning], timeout: 5)
+        try client.cancel(id: id)
+        waitForStrayRequests()
+        
+        XCTAssertEqual(["POST", "PATCH"], receivedRequests.map(\.httpMethod))
+        XCTAssert(tusDelegate.failedUploads.isEmpty)
+    }
     
     func testDeletedUploadIsNotStoredAgainWhenItsRequestIsCancelled() throws {
         let filePath = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).txt")
@@ -124,6 +204,20 @@ final class TUSClient_RetryTests: XCTestCase {
         let waited = expectation(description: "Waiting for stray requests")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { waited.fulfill() }
         wait(for: [waited], timeout: 5)
+    }
+
+    private var patchOffsets: [String] {
+        receivedRequests
+            .filter { $0.httpMethod == "PATCH" }
+            .compactMap { $0.value(forHTTPHeaderField: "Upload-Offset") }
+    }
+    
+    private func makeChunkedClient(chunkSize: Int) {
+        client = makeClient(storagePath: relativeStoragePath,
+                            sessionIdentifier: "TEST-\(mockTestID!)",
+                            chunkSize: chunkSize,
+                            mockTestID: mockTestID)
+        client.delegate = tusDelegate
     }
 
     private func waitForUploadsToFinish(_ amount: Int = 1) {

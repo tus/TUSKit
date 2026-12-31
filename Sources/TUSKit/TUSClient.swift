@@ -705,7 +705,9 @@ extension TUSClient: SchedulerDelegate {
     }
     
     func handleFinishedStatusTask(_ statusTask: StatusTask) {
-        statusTask.metaData.errorCount = 0 // We reset errorcounts after a succesful action.
+        if !statusTask.isRetry { // Otherwise an upload that keeps failing would be retried forever.
+            statusTask.metaData.errorCount = 0 // We reset errorcounts after a succesful action.
+        }
         if statusTask.metaData.isFinished {
             _ = try? files.removeFileAndMetadata(statusTask.metaData) // If removing the file fails here, then it will be attempted again at next startup.
         }
@@ -813,7 +815,12 @@ extension TUSClient: SchedulerDelegate {
         
         let canRetry = metaData.errorCount <= retryCount
         if canRetry {
-            scheduler.addTask(task: task)
+            if task is UploadDataTask, let remoteDestination = metaData.remoteDestination {
+                // The server may have stored more than we know of, so we ask for its offset before we send more data.
+                scheduler.addTask(task: StatusTask(api: api, remoteDestination: remoteDestination, metaData: metaData, files: files, chunkSize: chunkSize, headerGenerator: headerGenerator, isRetry: true))
+            } else {
+                scheduler.addTask(task: task)
+            }
         } else { // Exhausted all retries, reporting back as failure.
             queue.sync {
                 self.uploads[metaData.id] = nil

@@ -5,6 +5,7 @@
 
 ## Bugfix
 - A cancelled upload is no longer stored again after it was deleted, and canceling no longer counts as a failed attempt
+- Retrying an interrupted upload continues from the offset of the server, instead of failing with a 409 status code ([#162](https://github.com/tus/TUSKit/issues/162))
 
 # 3.7.0
 

@@ -113,6 +113,9 @@ final class MockURLProtocol: URLProtocol {
         let data: Data?
     }
     
+    /// Return this to drop the connection instead of sending a response.
+    static let connectionLost = Response(status: 0, headers: [:], data: nil)
+    
     private static var responses = [ResponseKey: (Headers) -> Response]()
     private static var requestRecords = [RequestRecord]()
     
@@ -210,6 +213,11 @@ final class MockURLProtocol: URLProtocol {
                     request: self.request
                 )
             )
+            
+            guard preparedResponse.status != MockURLProtocol.connectionLost.status else {
+                client.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+                return
+            }
             
             let responseURL = self.request.url ?? URL(string: "https://tusd.tusdemo.net/files")!
             let response = HTTPURLResponse(url: responseURL, statusCode: preparedResponse.status, httpVersion: nil, headerFields: preparedResponse.headers)!

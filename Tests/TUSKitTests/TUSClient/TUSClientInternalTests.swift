@@ -45,8 +45,6 @@ final class TUSClientInternalTests: XCTestCase {
         super.tearDown()
         MockURLProtocol.reset(testID: mockTestID)
         clearDirectory(dir: fullStoragePath)
-        let cacheDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        clearDirectory(dir: cacheDir)
         do {
             try client.reset()
         } catch {

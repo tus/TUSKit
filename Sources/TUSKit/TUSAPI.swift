@@ -64,36 +64,46 @@ final class TUSAPI {
     
     let sessionIdentifier: String?
     private let session: URLSession
-    private let sessionDelegate = SessionDataDelegate()
-    private let queue = DispatchQueue(label: "com.tus.TUSAPI")
-    private var backgroundHandler: (() -> Void)? = nil
-    private var callbacks: [String: (Result<(Data?, HTTPURLResponse), Error>) -> Void] = [:]
-    private var taskData: [String: Data] = [:]
-    private var progressObservations: [String: NSKeyValueObservation] = [:]
+    private let sessionDelegate: TUSSessionDelegate
     weak var progressDelegate: ProgressDelegate?
 
     deinit {
-        progressObservations.values.forEach { $0.invalidate() }
-        // Don't invalidate background sessions: they're daemon-backed, and two URLSession proxies
-        // sharing the same background identifier share one underlying daemon session. Invalidating
-        // one proxy kills that shared daemon session and crashes any other proxy with the same id.
-        if session.delegate is SessionDataDelegate, session.configuration.identifier == nil {
+        if sessionIdentifier == nil, session.delegate === sessionDelegate {
             session.finishTasksAndInvalidate()
         }
     }
-    
+
     init(session: URLSession) {
         self.session = session
         self.sessionIdentifier = session.configuration.identifier
-        self.sessionDelegate.api = self
+        self.sessionDelegate = TUSSessionDelegate()
     }
-    
+
     init(sessionConfiguration: URLSessionConfiguration) {
-        self.session = URLSession(configuration: sessionConfiguration, delegate: sessionDelegate, delegateQueue: nil)
-        self.sessionIdentifier = sessionConfiguration.identifier
-        self.sessionDelegate.api = self
+        sessionIdentifier = sessionConfiguration.identifier
+        (session, sessionDelegate) = Self.makeSession(configuration: sessionConfiguration)
     }
-    
+
+    private typealias Session = (URLSession, TUSSessionDelegate)
+    private static let sessionQueue = DispatchQueue(label: "com.tus.backgroundSessions")
+    private static var backgroundSessions: [String: Session] = [:]
+
+    private static func makeSession(configuration: URLSessionConfiguration) -> Session {
+        func create() -> Session {
+            let delegate = TUSSessionDelegate()
+            return (URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil), delegate)
+        }
+
+        // A background session keeps its original delegate even after the client goes away.
+        guard let identifier = configuration.identifier else { return create() }
+        return sessionQueue.sync {
+            if let existing = backgroundSessions[identifier] { return existing }
+            let session = create()
+            backgroundSessions[identifier] = session
+            return session
+        }
+    }
+
     @discardableResult
     func serverInfo(server: URL, completion: @escaping (Result<TusServerInfo, TUSAPIError>) -> Void) -> URLSessionDataTask {
         let request = makeRequest(url: server, method: .options, headers: [:])
@@ -143,31 +153,26 @@ final class TUSAPI {
     @discardableResult
     func status(remoteDestination: URL, headers: [String: String]?, completion: @escaping (Result<Status, TUSAPIError>) -> Void) -> URLSessionDataTask {
         let request = makeRequest(url: remoteDestination, method: .head, headers: headers ?? [:])
-        let identifier = UUID().uuidString
-        
         let task = session.dataTask(with: request)
-        task.taskDescription = identifier
-        if #available(iOS 15.0, macOS 12, *), !session.configuration.sessionSendsLaunchEvents {
+        if #available(iOS 15.0, macOS 12, *), sessionIdentifier == nil {
             task.delegate = sessionDelegate
         }
         
-        queue.sync {
-            callbacks[identifier] = { result in
-                processResult(completion: completion) {
-                    let (data, response) =  try result.get()
+        sessionDelegate.register(task, owner: self) { result in
+            processResult(completion: completion) {
+                let (data, response) = try result.get()
 
-                    guard (200...299).contains(response.statusCode) else {
-                        throw TUSAPIError.failedRequest(response, data)
-                    }
-                    
-                    guard let lengthStr = response.allHeaderFields[caseInsensitive: "upload-Length"] as? String,
-                          let length = Int(lengthStr),
-                          let offsetStr = response.allHeaderFields[caseInsensitive: "upload-Offset"] as? String,
-                          let offset = Int(offsetStr) else {
-                        throw TUSAPIError.couldNotFetchStatus
-                    }
-                    return Status(length: length, offset: offset)
+                guard (200...299).contains(response.statusCode) else {
+                    throw TUSAPIError.failedRequest(response, data)
                 }
+
+                guard let lengthStr = response.allHeaderFields[caseInsensitive: "upload-Length"] as? String,
+                      let length = Int(lengthStr),
+                      let offsetStr = response.allHeaderFields[caseInsensitive: "upload-Offset"] as? String,
+                      let offset = Int(offsetStr) else {
+                    throw TUSAPIError.couldNotFetchStatus
+                }
+                return Status(length: length, offset: offset)
             }
         }
         task.resume()
@@ -183,29 +188,25 @@ final class TUSAPI {
     @discardableResult
     func create(metaData: UploadMetadata, customHeaders: [String: String], completion: @escaping (Result<URL, TUSAPIError>) -> Void) -> URLSessionDataTask {
         let request = makeCreateRequest(metaData: metaData, customHeaders: customHeaders)
-        let identifier = UUID().uuidString
         let task = session.dataTask(with: request)
-        task.taskDescription = identifier
-        if #available(iOS 15.0, macOS 12, *), !session.configuration.sessionSendsLaunchEvents {
+        if #available(iOS 15.0, macOS 12, *), sessionIdentifier == nil {
             task.delegate = sessionDelegate
         }
         
-        queue.sync {
-            callbacks[identifier] =  { result in
-                processResult(completion: completion) {
-                    let (data, response) = try result.get()
+        sessionDelegate.register(task, owner: self) { result in
+            processResult(completion: completion) {
+                let (data, response) = try result.get()
 
-                    guard (200...299).contains(response.statusCode) else {
-                        throw TUSAPIError.failedRequest(response, data)
-                    }
-
-                    guard let location = response.allHeaderFields[caseInsensitive: "location"] as? String,
-                          let locationURL = URL(string: location, relativeTo: metaData.uploadURL) else {
-                        throw TUSAPIError.couldNotRetrieveLocation
-                    }
-
-                    return locationURL
+                guard (200...299).contains(response.statusCode) else {
+                    throw TUSAPIError.failedRequest(response, data)
                 }
+
+                guard let location = response.allHeaderFields[caseInsensitive: "location"] as? String,
+                      let locationURL = URL(string: location, relativeTo: metaData.uploadURL) else {
+                    throw TUSAPIError.couldNotRetrieveLocation
+                }
+
+                return locationURL
             }
         }
         
@@ -291,27 +292,25 @@ final class TUSAPI {
         let request = makeRequest(url: location, method: .patch, headers: headersWithCustom)
         let task = session.uploadTask(with: request, from: data)
         task.taskDescription = metaData.id.uuidString
-        if #available(iOS 15.0, macOS 12, *), !session.configuration.sessionSendsLaunchEvents {
+        if #available(iOS 15.0, macOS 12, *), sessionIdentifier == nil {
             task.delegate = sessionDelegate
-        } else if !(session.delegate is SessionDataDelegate) {
+        } else if !(session.delegate is TUSSessionDelegate) {
             observeProgressForCompatibility(task: task, totalBytesExpectedToSend: Int64(data.count))
         }
         
-        queue.sync {
-            callbacks[metaData.id.uuidString] = { result in
-                processResult(completion: completion) {
-                    let (data, response) = try result.get()
+        sessionDelegate.register(task, owner: self) { result in
+            processResult(completion: completion) {
+                let (data, response) = try result.get()
 
-                    guard (200...299).contains(response.statusCode) else {
-                        throw TUSAPIError.failedRequest(response, data)
-                    }
-                    
-                    guard let offsetStr = response.allHeaderFields[caseInsensitive: "upload-offset"] as? String,
-                          let offset = Int(offsetStr) else {
-                        throw TUSAPIError.couldNotRetrieveOffset
-                    }
-                    return (offset, response.extractHeaders())
+                guard (200...299).contains(response.statusCode) else {
+                    throw TUSAPIError.failedRequest(response, data)
                 }
+
+                guard let offsetStr = response.allHeaderFields[caseInsensitive: "upload-offset"] as? String,
+                      let offset = Int(offsetStr) else {
+                    throw TUSAPIError.couldNotRetrieveOffset
+                }
+                return (offset, response.extractHeaders())
             }
         }
         
@@ -344,39 +343,24 @@ final class TUSAPI {
         let request = makeRequest(url: location, method: .patch, headers: headersWithCustom)
         let task = session.uploadTask(with: request, fromFile: file)
         task.taskDescription = metaData.id.uuidString
-        if #available(iOS 15.0, macOS 12, *), !session.configuration.sessionSendsLaunchEvents {
+        if #available(iOS 15.0, macOS 12, *), sessionIdentifier == nil {
             task.delegate = sessionDelegate
-        } else if !(session.delegate is SessionDataDelegate) {
+        } else if !(session.delegate is TUSSessionDelegate) {
             observeProgressForCompatibility(task: task, totalBytesExpectedToSend: Int64(length))
         }
         
-        queue.sync {
-            self.callbacks[metaData.id.uuidString] = { result in
-                processResult(completion: completion) {
-                    let (_, response) = try result.get()
-                    guard let offsetStr = response.allHeaderFields[caseInsensitive: "upload-offset"] as? String,
-                          let offset = Int(offsetStr) else {
-                        throw TUSAPIError.couldNotRetrieveOffset
-                    }
-                    return (offset, response.extractHeaders())
-                }
-            }
-        }
+        registerCallback(completion, for: task)
         task.resume()
         return task
     }
 
     func observeProgressForCompatibility(task: URLSessionTask, totalBytesExpectedToSend: Int64) {
-        guard let identifier = task.taskDescription else { return }
-
         let observation = task.progress.observe(\.completedUnitCount) { [weak self, weak task] progress, _ in
             guard let self, let task else { return }
             self.handleProgressForTask(task, totalBytesSent: progress.completedUnitCount, totalBytesExpectedToSend: totalBytesExpectedToSend)
         }
 
-        queue.sync {
-            progressObservations[identifier] = observation
-        }
+        sessionDelegate.observeProgress(of: task, observation: observation)
     }
 
     func handleProgressForTask(_ task: URLSessionTask, totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
@@ -384,35 +368,31 @@ final class TUSAPI {
         progressDelegate?.progressUpdated(forID: id, totalBytesSent: totalBytesSent, totalBytesExpectedToSend: totalBytesExpectedToSend)
     }
 
-    func registerCallback(_ completion: @escaping (UploadTaskResult) -> Void, forMetadata metadata: UploadMetadata) {
-        queue.sync {
-            self.callbacks[metadata.id.uuidString] = { result in
-                processResult(completion: completion) {
-                    let (_, response) = try result.get()
-                    guard let offsetStr = response.allHeaderFields[caseInsensitive: "upload-offset"] as? String,
-                          let offset = Int(offsetStr) else {
-                        throw TUSAPIError.couldNotRetrieveOffset
-                    }
-                    return (offset, response.extractHeaders())
+    @discardableResult
+    func registerCallback(_ completion: @escaping (UploadTaskResult) -> Void, for task: URLSessionUploadTask) -> Bool {
+        sessionDelegate.register(task, owner: self) { result in
+            processResult(completion: completion) {
+                let (_, response) = try result.get()
+                guard let offsetStr = response.allHeaderFields[caseInsensitive: "upload-offset"] as? String,
+                      let offset = Int(offsetStr) else {
+                    throw TUSAPIError.couldNotRetrieveOffset
                 }
+                return (offset, response.extractHeaders())
             }
         }
     }
     
     func registerBackgroundHandler(_ handler: @escaping () -> Void) {
-        backgroundHandler = handler
+        sessionDelegate.registerBackgroundHandler(handler)
     }
     
-    func checkTaskExists(for metadata: UploadMetadata, completion: @escaping (Bool) -> Void) {
-        session.getAllTasks(completionHandler: { tasks in
-            let hasTask = tasks.contains(where: { task in
-                return task.taskDescription == metadata.id.uuidString
-            })
-            
-            completion(hasTask)
-        })
+    func runningUploadTask(for metadata: UploadMetadata, completion: @escaping (URLSessionUploadTask?) -> Void) {
+        session.getAllTasks { tasks in
+            let task = tasks.first { $0.taskDescription == metadata.id.uuidString } as? URLSessionUploadTask
+            completion(task)
+        }
     }
-    
+
     /// A factory to make requests with sane defaults.
     /// - Parameters:
     ///   - url: The URL of the request.
@@ -469,72 +449,5 @@ extension Dictionary {
             }
         }
         return nil
-    }
-}
-
-extension TUSAPI {
-    final class SessionDataDelegate: NSObject, URLSessionDataDelegate {
-        weak var api: TUSAPI?
-
-        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-            guard let api, let identifier = dataTask.taskDescription else {
-                return
-            }
-
-            api.taskData[identifier, default: Data()].append(data)
-        }
-
-        func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64, totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
-            api?.handleProgressForTask(task, totalBytesSent: totalBytesSent, totalBytesExpectedToSend: totalBytesExpectedToSend)
-        }
-
-        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-            api?.handleCompletionOfTask(task, withError: error)
-        }
-
-        func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
-            api?.handleFinishOfBackgroundURLSessionEvents()
-        }
-    }
-
-    func handleCompletionOfTask(_ task: URLSessionTask, withError error: Error?) {
-        queue.sync {
-            guard let identifier = task.taskDescription else {
-                return
-            }
-
-            defer {
-                callbacks.removeValue(forKey: identifier)
-                taskData.removeValue(forKey: identifier)
-                progressObservations.removeValue(forKey: identifier)
-            }
-
-            guard let completion = callbacks[identifier] else {
-                return
-            }
-
-            if let error = error {
-                completion(.failure(TUSAPIError.underlyingError(error)))
-                return
-            }
-
-            guard let response = task.response as? HTTPURLResponse else {
-                completion(.failure(TUSAPIError.underlyingError(NetworkError.noHTTPURLResponse)))
-                return
-            }
-
-            let data = taskData[identifier]
-            let success = (data, response)
-            completion(.success(success))
-        }
-    }
-
-    func handleFinishOfBackgroundURLSessionEvents() {
-        if let backgroundHandler {
-            DispatchQueue.main.async {
-                backgroundHandler()
-                self.backgroundHandler = nil
-            }
-        }
     }
 }

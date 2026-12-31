@@ -12,7 +12,8 @@ typealias TaskCompletion = (Result<[ScheduledTask], Error>) -> ()
 protocol SchedulerDelegate: AnyObject {
     func didStartTask(task: ScheduledTask, scheduler: Scheduler)
     func didFinishTask(task: ScheduledTask, scheduler: Scheduler)
-    func onError(error: Error, task: ScheduledTask, scheduler: Scheduler)
+    /// - Returns: The task to run instead of the failed one, or nil to give up.
+    func onError(error: Error, task: ScheduledTask, scheduler: Scheduler) -> ScheduledTask?
 }
 
 /// A Task is run by the scheduler
@@ -140,7 +141,10 @@ final class Scheduler {
                     case .failure where isCanceled:
                         break // The error is only a result of canceling, so there is nothing to store or retry.
                     case .failure(let error):
-                        self.delegate?.onError(error: error, task: task, scheduler: self)
+                        // Added right here, so that there is no moment in which the upload seems to have no task.
+                        if let nextTask = self.delegate?.onError(error: error, task: task, scheduler: self) {
+                            self.pendingTasks.append(nextTask)
+                        }
                     }
                     self.checkProcessNextTask()
                 }

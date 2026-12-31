@@ -14,6 +14,13 @@ private final class TestTask: ScheduledTask {
     func cancel() {}
 }
 
+private final class TestDelegate: SchedulerDelegate {
+    var makeNextTask: (() -> ScheduledTask?)?
+    func didStartTask(task: ScheduledTask, scheduler: Scheduler) {}
+    func didFinishTask(task: ScheduledTask, scheduler: Scheduler) {}
+    func onError(error: Error, task: ScheduledTask, scheduler: Scheduler) -> ScheduledTask? { makeNextTask?() }
+}
+
 final class SchedulerTests: XCTestCase {
     
     private let scheduler = Scheduler()
@@ -47,5 +54,29 @@ final class SchedulerTests: XCTestCase {
         complete?(.success([TestTask()]))
         
         XCTAssert(scheduler.allTasks.isEmpty)
+    }
+    
+    func testFailedTaskIsReplacedWithoutAGap() {
+        let delegate = TestDelegate()
+        scheduler.delegate = delegate
+        let nextTask = TestTask()
+        let didLook = expectation(description: "Waiting for scheduled tasks")
+        var tasksAfterFailure = [ScheduledTask]()
+        delegate.makeNextTask = { [scheduler] in
+            // Queues up a look at the tasks, for right after the failure is handled.
+            DispatchQueue.global().async {
+                tasksAfterFailure = scheduler.allTasks
+                didLook.fulfill()
+            }
+            Thread.sleep(forTimeInterval: 0.2)
+            return nextTask
+        }
+        
+        let task = TestTask()
+        task.onRun = { $0(.failure(TUSClientError.emptyUploadRange)) }
+        scheduler.addTask(task: task)
+        waitForExpectations(timeout: 5)
+        
+        XCTAssert(tasksAfterFailure.first === nextTask)
     }
 }

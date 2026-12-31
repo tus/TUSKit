@@ -7,6 +7,7 @@
 - A cancelled upload is no longer stored again after it was deleted, and canceling no longer counts as a failed attempt
 - Retrying an interrupted upload continues from the offset of the server, instead of failing with a 409 status code ([#162](https://github.com/tus/TUSKit/issues/162))
 - `didFinishUpload` is called when the server turns out to have the whole file already, e.g. because its last response got lost. `responseHeaders` is `nil` in that case
+- Calling `start()` while an upload is being created, waits for its status or just finished no longer schedules that upload a second time
 
 # 3.7.0
 

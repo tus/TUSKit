@@ -185,12 +185,65 @@ final class TUSClient_RetryTests: XCTestCase {
         
         makeChunkedClient(chunkSize: 500 * 1024)
         client.start()
+        client.start()
         waitForStrayRequests()
         
         XCTAssertEqual(["POST", "PATCH", "HEAD"], receivedRequests.map(\.httpMethod))
         XCTAssertEqual(1, tusDelegate.finishedUploads.count)
         XCTAssertEqual(0, client.remainingUploads)
         XCTAssert(try client.getStoredUploads().isEmpty)
+    }
+    
+    func testStartDoesNotScheduleAnUploadThatIsAlreadyScheduled() throws {
+        prepareNetworkForInterruptedUpload(data: data, interruptedAt: 3, testID: mockTestID)
+        // Call start() while the POST and HEAD requests are running, e.g. because the app comes back to the foreground.
+        let client = self.client!
+        MockURLProtocol.prepareResponse(for: "POST", testID: mockTestID) { _ in
+            client.start()
+            Thread.sleep(forTimeInterval: 0.3)
+            return MockURLProtocol.Response(status: 201, headers: ["Location": "www.somefakelocation.com"], data: nil)
+        }
+        let size = String(data.count)
+        MockURLProtocol.prepareResponse(for: "HEAD", testID: mockTestID) { _ in
+            client.start()
+            Thread.sleep(forTimeInterval: 0.3)
+            return MockURLProtocol.Response(status: 200, headers: ["Upload-Length": size, "Upload-Offset": "3"], data: nil)
+        }
+        
+        try upload(data: data)
+        waitForStrayRequests()
+        
+        XCTAssertEqual(["POST", "PATCH", "HEAD", "PATCH"], receivedRequests.map(\.httpMethod))
+        XCTAssertEqual(1, tusDelegate.finishedUploads.count)
+    }
+    
+    func testStartDoesNotScheduleAnUploadThatFinishesMeanwhile() throws {
+        prepareFinishedStatusCall()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [MockURLProtocol.self]
+        configuration.httpAdditionalHeaders = [MockURLProtocol.testIDHeader: mockTestID!]
+        let sessionQueue = OperationQueue()
+        sessionQueue.maxConcurrentOperationCount = 1
+        client = try TUSClient(server: URL(string: "https://tusd.tusdemo.net/files")!,
+                               storageDirectory: relativeStoragePath,
+                               session: URLSession(configuration: configuration, delegate: nil, delegateQueue: sessionQueue))
+        client.delegate = tusDelegate
+        let size = String(data.count)
+        MockURLProtocol.prepareResponse(for: "PATCH", testID: mockTestID) { _ in
+            sessionQueue.isSuspended = true // Holds the response, until start() has loaded the metadata.
+            return MockURLProtocol.Response(status: 204, headers: ["Upload-Offset": size], data: nil)
+        }
+        
+        try client.upload(data: data)
+        waitForStrayRequests()
+        sessionQueue.addOperation { Thread.sleep(forTimeInterval: 0.3) } // The upload finishes before start() goes on.
+        XCTAssertEqual(1, client.start().count)
+        sessionQueue.isSuspended = false
+        waitForStrayRequests()
+        
+        XCTAssertEqual(["POST", "PATCH"], receivedRequests.map(\.httpMethod))
+        XCTAssertEqual(1, tusDelegate.finishedUploads.count)
+        XCTAssertEqual(0, client.remainingUploads)
     }
     
     // MARK: - Cancelling

@@ -652,7 +652,10 @@ public final class TUSClient {
             
             for metaData in metaDataItems {
                 api.checkTaskExists(for: metaData) { taskExists in
-                    if !taskExists {
+                    // The session doesn't know about uploads that are being created, or are waiting for their status.
+                    let isScheduled = self.scheduler.allTasks.contains { ($0 as? IdentifiableTask)?.id == metaData.id }
+                    // The upload may have finished since its metadata was loaded. The scheduler removes its task and its metadata in one go.
+                    if !taskExists && !isScheduled && self.files.isStored(metaData) {
                         do {
                             try self.scheduleTask(for: metaData)
                         } catch {
@@ -760,7 +763,7 @@ extension TUSClient: SchedulerDelegate {
         }
     }
     
-    func onError(error: Error, task: ScheduledTask, scheduler: Scheduler) {
+    func onError(error: Error, task: ScheduledTask, scheduler: Scheduler) -> ScheduledTask? {
         func getMetaData() -> UploadMetadata? {
             switch task {
             case let task as CreationTask:
@@ -796,16 +799,16 @@ extension TUSClient: SchedulerDelegate {
             shouldReturnEarly = didStopAndCancel
         }
         if shouldReturnEarly {
-            return
+            return nil
         }
         
         guard let metaData = getMetaData() else {
             assertionFailure("Could not fetch metadata from task \(task)")
-            return
+            return nil
         }
         
         if isCancellation(error) {
-            return
+            return nil
         }
         
         metaData.errorCount += 1
@@ -822,9 +825,9 @@ extension TUSClient: SchedulerDelegate {
         if canRetry {
             if task is UploadDataTask, let remoteDestination = metaData.remoteDestination {
                 // The server may have stored more than we know of, so we ask for its offset before we send more data.
-                scheduler.addTask(task: StatusTask(api: api, remoteDestination: remoteDestination, metaData: metaData, files: files, chunkSize: chunkSize, headerGenerator: headerGenerator, isRetry: true))
+                return StatusTask(api: api, remoteDestination: remoteDestination, metaData: metaData, files: files, chunkSize: chunkSize, headerGenerator: headerGenerator, isRetry: true)
             } else {
-                scheduler.addTask(task: task)
+                return task
             }
         } else { // Exhausted all retries, reporting back as failure.
             queue.sync {
@@ -834,6 +837,7 @@ extension TUSClient: SchedulerDelegate {
             reportingQueue.async {
                 self.delegate?.uploadFailed(id: metaData.id, error: error, context: metaData.context, client: self)
             }
+            return nil
         }
     }
 }

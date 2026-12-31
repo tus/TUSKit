@@ -116,7 +116,7 @@ final class TUSClientInternalTests: XCTestCase {
         let expectation = expectation(description: "delegate receives file error with id")
         tusDelegate.fileErrorExpectation = expectation
 
-        client.onError(error: TUSClientError.couldNotStoreFileMetadata(underlyingError: FilesError.relatedFileNotFound),
+        _ = client.onError(error: TUSClientError.couldNotStoreFileMetadata(underlyingError: FilesError.relatedFileNotFound),
                        task: creationTask,
                        scheduler: scheduler)
 
@@ -180,12 +180,10 @@ final class TUSClientInternalTests: XCTestCase {
         
         XCTAssertEqual(metaData.errorCount, 0)
         
-        client.onError(error: TUSClientError.taskCancelled, task: creationTask, scheduler: scheduler)
-        
-        scheduler.queue.sync { }
+        let nextTask = client.onError(error: TUSClientError.taskCancelled, task: creationTask, scheduler: scheduler)
         
         XCTAssertEqual(metaData.errorCount, 0)
-        XCTAssertTrue(scheduler.allTasks.isEmpty)
+        XCTAssertNil(nextTask)
     }
     
     func testStatusTaskReportsAFinishedUploadOnlyOnce() throws {

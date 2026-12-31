@@ -200,6 +200,10 @@ The easiest way to set everything up is to pass a `URLSession.background` config
 
 Because TUSKit can now have uploads running while your app is no longer actively in memory, you should always use the `getStoredUpload` method on `TUSClient` on app launch to retrieve all stored uploads and extract information about which uploads are currently completed. Afterwards you can call `cleanup` to allow `TUSClient` to remove metadata for completed items. See the sample app for more details.
 
+Use a stable background identifier dedicated to TUSKit. Clients created with the same `URLSessionConfiguration.identifier` share one session in the app process. The first configuration applies for the lifetime of that session, so use different identifiers for different settings.
+
+Each request reports progress and completion to the client that started it. Keep that client alive until its uploads finish. If you run multiple clients at once, use separate storage directories so they don't schedule the same saved uploads.
+
 ### Limitations and constraints for background uploads on iOS
 
 The primary source for information on how background uploads work will always be [Apple's own documentation](https://developer.apple.com/documentation/foundation/url_loading_system/downloading_files_in_the_background) on performing network calls in the background. TUSKit is limited and bound by what's possible and allowed by the system.

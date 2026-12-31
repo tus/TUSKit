@@ -3,6 +3,9 @@
 ## Breaking changes
 - `TUSClientError.couldNotGetFileStatus` now includes an `underlyingError` for better diagnostics.
 
+## Bugfix
+- Reusing a background session identifier across clients no longer crashes or drops request callbacks ([#234](https://github.com/tus/TUSKit/pull/234) by [@samsonjs](https://github.com/samsonjs))
+
 # 3.7.0
 
 - Removed cocoapods support

@@ -12,7 +12,8 @@ typealias TaskCompletion = (Result<[ScheduledTask], Error>) -> ()
 protocol SchedulerDelegate: AnyObject {
     func didStartTask(task: ScheduledTask, scheduler: Scheduler)
     func didFinishTask(task: ScheduledTask, scheduler: Scheduler)
-    func onError(error: Error, task: ScheduledTask, scheduler: Scheduler)
+    /// - Returns: The task to run instead of the failed one, or nil to give up.
+    func onError(error: Error, task: ScheduledTask, scheduler: Scheduler) -> ScheduledTask?
 }
 
 /// A Task is run by the scheduler
@@ -124,20 +125,26 @@ final class Scheduler {
                 guard let self = self else { return }
                 // // Make sure tasks are updated atomically
                 self.queue.async {
-                    if let index = self.runningTasks.firstIndex(where: { $0 === task }) {
+                    let index = self.runningTasks.firstIndex(where: { $0 === task })
+                    if let index {
                         self.runningTasks.remove(at: index)
-                    } else {
-                        // Stray tasks might be canceled meanwhile.
                     }
+                    // Stray tasks might be canceled meanwhile.
+                    let isCanceled = index == nil
                     
                     switch result {
                     case .success(let newTasks):
-                        if !newTasks.isEmpty {
+                        if !newTasks.isEmpty && !isCanceled {
                             self.pendingTasks = newTasks + self.pendingTasks // If there are new tasks, perform them first. E.g. After creation of a file, start uploading.
                         }
                         self.delegate?.didFinishTask(task: task, scheduler: self)
+                    case .failure where isCanceled:
+                        break // The error is only a result of canceling, so there is nothing to store or retry.
                     case .failure(let error):
-                        self.delegate?.onError(error: error, task: task, scheduler: self)
+                        // Added right here, so that there is no moment in which the upload seems to have no task.
+                        if let nextTask = self.delegate?.onError(error: error, task: task, scheduler: self) {
+                            self.pendingTasks.append(nextTask)
+                        }
                     }
                     self.checkProcessNextTask()
                 }

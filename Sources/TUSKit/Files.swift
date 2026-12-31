@@ -239,6 +239,14 @@ final class Files {
         }
     }
     
+    /// Whether the metadata is still on disk. Cheaper than `findMetadata(id:)`, which loads all metadata.
+    func isStored(_ metaData: UploadMetadata) -> Bool {
+        let fileName = metaData.filePath.lastPathComponent
+        return queue.sync {
+            FileManager.default.fileExists(atPath: storageDirectory.appendingPathComponent(fileName).appendingPathExtension("plist").path)
+        }
+    }
+    
     /// Load metadata from store and find matching one by id
     /// - Parameter id: Id to find metadata
     /// - Returns: optional `UploadMetadata` type

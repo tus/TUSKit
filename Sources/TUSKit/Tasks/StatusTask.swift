@@ -21,19 +21,22 @@ final class StatusTask: IdentifiableTask {
     let remoteDestination: URL
     let metaData: UploadMetadata
     let chunkSize: Int?
+    /// Whether this task is part of retrying a failed upload.
+    let isRetry: Bool
     private let headerGenerator: HeaderGenerator
     private var didCancel: Bool = false
     weak var sessionTask: URLSessionDataTask?
 
     private let queue = DispatchQueue(label: "com.tuskit.statustask")
 
-    init(api: TUSAPI, remoteDestination: URL, metaData: UploadMetadata, files: Files, chunkSize: Int?, headerGenerator: HeaderGenerator) {
+    init(api: TUSAPI, remoteDestination: URL, metaData: UploadMetadata, files: Files, chunkSize: Int?, headerGenerator: HeaderGenerator, isRetry: Bool = false) {
         self.api = api
         self.remoteDestination = remoteDestination
         self.metaData = metaData
         self.files = files
         self.chunkSize = chunkSize
         self.headerGenerator = headerGenerator
+        self.isRetry = isRetry
     }
     
     func run(completed: @escaping TaskCompletion) {
@@ -69,6 +72,11 @@ final class StatusTask: IdentifiableTask {
                                     throw TUSClientError.fileSizeMismatchWithServer
                                 }
 
+                                // Going back to an offset before one that the server already confirmed could go on forever.
+                                if self.isRetry && offset < metaData.uploadedRange?.upperBound ?? 0 {
+                                    throw TUSClientError.receivedUnexpectedOffset
+                                }
+
                                 metaData.uploadedRange = 0..<offset
 
                                 try files.encodeAndStore(metaData: metaData)
@@ -84,7 +92,7 @@ final class StatusTask: IdentifiableTask {
 
                                     let nextRange: Range<Int>
                                     if let chunkSize {
-                                        nextRange  = offset..<min((offset + chunkSize), metaData.size)
+                                        nextRange = offset..<(offset + min(chunkSize, metaData.size - offset))
                                     } else {
                                         nextRange = offset..<metaData.size
                                     }

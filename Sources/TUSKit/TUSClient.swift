@@ -557,28 +557,33 @@ public final class TUSClient {
         }
 
         for metadata in allMetadata {
-            api.checkTaskExists(for: metadata) { [weak self] taskExists in
+            api.runningUploadTask(for: metadata) { [weak self] sessionTask in
                 guard let self else {
                     return
                 }
-                guard taskExists,
-                      let task = try? UploadDataTask(api: self.api, metaData: metadata, files: self.files, headerGenerator: self.headerGenerator) else {
+                guard let sessionTask,
+                      let task = try? UploadDataTask(api: self.api, metaData: metadata, files: self.files, range: self.inFlightRange(for: metadata), headerGenerator: self.headerGenerator) else {
                     return
                 }
 
                 self.queue.sync { self.uploads[metadata.id] = metadata }
-
+                task.adopt(sessionTask)
+                let completed = self.scheduler.adoptRunningTask(task)
                 self.api.registerCallback({ result in
-                    task.taskCompleted(result: result, completed: { [weak self] result in
-                        if case .failure = result {
-                            _ = try? self?.retry(id: metadata.id)
-                        }
-                    })
+                    task.taskCompleted(result: result, completed: completed)
                 }, forMetadata: metadata)
             }
         }
     }
     
+    /// The chunk a background session was uploading for `metadata`, so the next chunk follows on from it.
+    /// Unchunked uploads have no range.
+    private func inFlightRange(for metadata: UploadMetadata) -> Range<Int>? {
+        let offset = metadata.uploadedRange?.upperBound ?? 0
+        guard let chunkSize, offset < metadata.size else { return nil }
+        return offset..<min(offset + chunkSize, metadata.size)
+    }
+
     /// Upload a file at the URL. Will not copy the path.
     /// - Parameter storedFilePath: The path where the file is stored for processing.
     private func scheduleTask(for storedFilePath: URL, id: UUID, uploadURL: URL?, customHeaders: [String: String], context: [String: String]?) throws {

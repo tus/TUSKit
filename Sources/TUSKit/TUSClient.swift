@@ -164,6 +164,9 @@ public final class TUSClient {
                 session: URLSession = URLSession.shared, chunkSize: Int = 500 * 1024,
                 supportedExtensions: [TUSProtocolExtension] = [.creation], reportingQueue: DispatchQueue = DispatchQueue.main,
                 generateHeaders: HeaderGenerationHandler? = nil) throws {
+        guard session.configuration.identifier == nil else {
+            throw TUSClientError.customURLSessionWithBackgroundConfigurationNotSupported
+        }
         self.sessionIdentifier = sessionIdentifier
         self.api = TUSAPI(session: session)
         self.files = try Files(storageDirectory: storageDirectory)
@@ -200,7 +203,7 @@ public final class TUSClient {
                 session: URLSession = URLSession.shared, chunkSize: Int = 500 * 1024,
                 supportedExtensions: [TUSProtocolExtension] = [.creation], reportingQueue: DispatchQueue = DispatchQueue.main,
                 generateHeaders: HeaderGenerationHandler? = nil) throws {
-        guard session.configuration.sessionSendsLaunchEvents == false else {
+        guard session.configuration.identifier == nil else {
             throw TUSClientError.customURLSessionWithBackgroundConfigurationNotSupported
         }
         self.sessionIdentifier = session.configuration.identifier ?? ""
@@ -552,29 +555,31 @@ public final class TUSClient {
     
     /// reregisters callbacks on the TUSApi so they can be called when the app is notified of uploads that completed while the app wasn't in memory
     private func reregisterCallbacks() {
-        guard let allMetadata = try? files.loadAllMetadata() else {
+        // Without events for these requests, their callbacks would stay in memory.
+        guard api.receivesAllEvents, let allMetadata = try? files.loadAllMetadata() else {
             return
         }
 
         for metadata in allMetadata {
-            api.checkTaskExists(for: metadata) { [weak self] taskExists in
+            api.runningUploadTask(for: metadata) { [weak self] sessionTask in
                 guard let self else {
                     return
                 }
-                guard taskExists,
+                guard let sessionTask,
                       let task = try? UploadDataTask(api: self.api, metaData: metadata, files: self.files, headerGenerator: self.headerGenerator) else {
                     return
                 }
 
-                self.queue.sync { self.uploads[metadata.id] = metadata }
-
-                self.api.registerCallback({ result in
+                let registered = self.api.registerCallback({ [weak self] result in
                     task.taskCompleted(result: result, completed: { [weak self] result in
                         if case .failure = result {
                             _ = try? self?.retry(id: metadata.id)
                         }
                     })
-                }, forMetadata: metadata)
+                }, for: sessionTask)
+                if registered {
+                    self.queue.sync { self.uploads[metadata.id] = metadata }
+                }
             }
         }
     }
@@ -651,8 +656,8 @@ public final class TUSClient {
             })
             
             for metaData in metaDataItems {
-                api.checkTaskExists(for: metaData) { taskExists in
-                    if !taskExists {
+                api.runningUploadTask(for: metaData) { sessionTask in
+                    if sessionTask == nil {
                         do {
                             try self.scheduleTask(for: metaData)
                         } catch {

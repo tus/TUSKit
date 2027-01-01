@@ -63,7 +63,7 @@ final class TUSAPI {
     }
     
     let sessionIdentifier: String?
-    private let session: URLSession
+    let session: URLSession
     private let sessionDelegate: TUSSessionDelegate
     weak var progressDelegate: ProgressDelegate?
 
@@ -101,6 +101,13 @@ final class TUSAPI {
             let session = create()
             backgroundSessions[identifier] = session
             return session
+        }
+    }
+
+    /// The system can invalidate a session, e.g. if its configuration is wrong. The next client needs a new one then.
+    static func forgetBackgroundSession(of delegate: TUSSessionDelegate) {
+        sessionQueue.sync {
+            backgroundSessions = backgroundSessions.filter { $0.value.1 !== delegate }
         }
     }
 
@@ -382,6 +389,11 @@ final class TUSAPI {
         }
     }
     
+    /// Whether we hear about requests that another client started. Not the case if the app made the session.
+    var receivesAllEvents: Bool {
+        session.delegate === sessionDelegate
+    }
+
     func registerBackgroundHandler(_ handler: @escaping () -> Void) {
         sessionDelegate.registerBackgroundHandler(handler)
     }

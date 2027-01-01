@@ -23,6 +23,24 @@ final class BackgroundSessionTests: XCTestCase {
         try checkCompletion(on: TUSAPI(sessionConfiguration: configuration))
     }
 
+    func testRecreatingAPIAfterTheSystemInvalidatedItsSession() throws {
+        let configuration = URLSessionConfiguration.background(withIdentifier: "TUSKitTests.\(UUID())")
+        let invalid = TUSAPI(sessionConfiguration: configuration)
+        XCTAssertTrue(TUSAPI(sessionConfiguration: configuration).session === invalid.session)
+
+        invalid.session.invalidateAndCancel()
+        let isReplaced = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            TUSAPI(sessionConfiguration: configuration).session !== invalid.session
+        }, object: nil)
+        wait(for: [isReplaced], timeout: 5)
+        try checkCompletion(on: TUSAPI(sessionConfiguration: configuration))
+    }
+
+    func testOnlyOwnSessionsReceiveAllEvents() {
+        XCTAssertFalse(TUSAPI(session: .shared).receivesAllEvents)
+        XCTAssertTrue(TUSAPI(sessionConfiguration: .default).receivesAllEvents)
+    }
+
     func testBothLiveAPIsReceiveTheirOwnCallbacks() throws {
         let configuration = URLSessionConfiguration.background(withIdentifier: "TUSKitTests.\(UUID())")
         let first = TUSAPI(sessionConfiguration: configuration)

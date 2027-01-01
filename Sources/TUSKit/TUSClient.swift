@@ -555,7 +555,8 @@ public final class TUSClient {
     
     /// reregisters callbacks on the TUSApi so they can be called when the app is notified of uploads that completed while the app wasn't in memory
     private func reregisterCallbacks() {
-        guard let allMetadata = try? files.loadAllMetadata() else {
+        // Without events for these requests, their callbacks would stay in memory.
+        guard api.receivesAllEvents, let allMetadata = try? files.loadAllMetadata() else {
             return
         }
 

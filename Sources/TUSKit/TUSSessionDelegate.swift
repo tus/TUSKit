@@ -73,6 +73,10 @@ final class TUSSessionDelegate: NSObject, URLSessionDataDelegate {
         }
     }
 
+    func urlSession(_: URLSession, didBecomeInvalidWithError _: Error?) {
+        TUSAPI.forgetBackgroundSession(of: self)
+    }
+
     func urlSessionDidFinishEvents(forBackgroundURLSession _: URLSession) {
         let handler = queue.sync {
             defer { backgroundHandler = nil }

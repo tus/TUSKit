@@ -98,6 +98,7 @@ final class TUSClient_ContextTests: XCTestCase {
     
     func testContextIsGivenOnFailure() throws {
         prepareNetworkForFailingUploads(testID: mockTestID)
+        prepareNetworkForSuccesfulStatusCall(data: data, testID: mockTestID)
         
         let expectedContext = ["I am a key" : "I am a value"]
         

@@ -107,6 +107,7 @@ final class TUSClient_HeaderGenerationTests: XCTestCase {
 
         prepareNetworkForSuccesfulUploads(data: data, testID: mockTestID)
         prepareNetworkForFailingUploads(testID: mockTestID)
+        prepareNetworkForSuccesfulStatusCall(data: data, testID: mockTestID)
 
         var receivedAuthorizationHeaders: [String] = []
         let generatorCalledTwice = expectation(description: "Header generator called twice")

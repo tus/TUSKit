@@ -5,6 +5,11 @@ import XCTest
 /// Server gives inappropriorate offsets
 /// - Parameter data: Data to upload
 func prepareNetworkForWrongOffset(data: Data, testID: String? = nil) {
+    var lastOffset = 0
+    MockURLProtocol.prepareResponse(for: "HEAD", testID: testID) { _ in
+        MockURLProtocol.Response(status: 200, headers: ["Upload-Length": String(data.count),
+                                                        "Upload-Offset": String(lastOffset)], data: nil)
+    }
     MockURLProtocol.prepareResponse(for: "POST", testID: testID) { _ in
         MockURLProtocol.Response(status: 200, headers: ["Location": "www.somefakelocation.com"], data: nil)
     }
@@ -23,6 +28,7 @@ func prepareNetworkForWrongOffset(data: Data, testID: String? = nil) {
               }
         
         let newOffset = offset + contentLength - 1 // 1 offset too low. Trying to trigger potential inifnite upload loop. Which the client should handle, of course.
+        lastOffset = newOffset
         return MockURLProtocol.Response(status: 200, headers: ["Upload-Offset": String(newOffset)], data: nil)
     }
 }
@@ -88,6 +94,34 @@ func prepareNetworkForFailingUploads(testID: String? = nil) {
     // Upload means patch. Letting that fail.
     MockURLProtocol.prepareResponse(for: "PATCH", testID: testID) { _ in
         MockURLProtocol.Response(status: 401, headers: [:], data: nil)
+    }
+}
+
+/// Mimics a server that remembers how much it has stored, and rejects a PATCH request with any other offset.
+/// The connection is lost once, right after the server has stored `interruptedAt` bytes.
+func prepareNetworkForInterruptedUpload(data: Data, interruptedAt: Int, testID: String? = nil) {
+    var storedOffset = 0
+    var isInterrupted = false
+    
+    MockURLProtocol.prepareResponse(for: "HEAD", testID: testID) { _ in
+        MockURLProtocol.Response(status: 200, headers: ["Upload-Length": String(data.count),
+                                                        "Upload-Offset": String(storedOffset)], data: nil)
+    }
+    MockURLProtocol.prepareResponse(for: "PATCH", testID: testID) { headers in
+        guard let offset = Int(headers?["Upload-Offset"] ?? ""),
+              let contentLength = Int(headers?["Content-Length"] ?? ""),
+              offset == storedOffset else {
+            return MockURLProtocol.Response(status: 409, headers: [:], data: nil)
+        }
+        
+        if !isInterrupted && offset + contentLength >= interruptedAt {
+            isInterrupted = true
+            storedOffset = interruptedAt
+            return MockURLProtocol.connectionLost
+        }
+        
+        storedOffset += contentLength
+        return MockURLProtocol.Response(status: 204, headers: ["Upload-Offset": String(storedOffset)], data: nil)
     }
 }
 

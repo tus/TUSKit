@@ -12,7 +12,8 @@ typealias TaskCompletion = (Result<[ScheduledTask], Error>) -> ()
 protocol SchedulerDelegate: AnyObject {
     func didStartTask(task: ScheduledTask, scheduler: Scheduler)
     func didFinishTask(task: ScheduledTask, scheduler: Scheduler)
-    func onError(error: Error, task: ScheduledTask, scheduler: Scheduler)
+    /// - Returns: The task to run instead of the failed one, or nil to give up.
+    func onError(error: Error, task: ScheduledTask, scheduler: Scheduler) -> ScheduledTask?
 }
 
 /// A Task is run by the scheduler
@@ -58,6 +59,15 @@ final class Scheduler {
         }
     }
     
+    /// Tracks a task that is already running, such as a request a background session kept going across a relaunch,
+    /// so that cancelling reaches it like the tasks the scheduler runs.
+    func adoptRunningTask(_ task: ScheduledTask) -> TaskCompletion {
+        queue.async {
+            self.runningTasks.append(task)
+        }
+        return completion(for: task, adopted: true)
+    }
+
     func cancelAll() {
         queue.async {
             self.pendingTasks = []
@@ -120,31 +130,41 @@ final class Scheduler {
             self.runningTasks.append(task)
             self.delegate?.didStartTask(task: task, scheduler: self)
             
-            task.run { [weak self] result in
-                guard let self = self else { return }
-                // // Make sure tasks are updated atomically
-                self.queue.async {
-                    if let index = self.runningTasks.firstIndex(where: { $0 === task }) {
-                        self.runningTasks.remove(at: index)
-                    } else {
-                        // Stray tasks might be canceled meanwhile.
-                    }
-                    
-                    switch result {
-                    case .success(let newTasks):
-                        if !newTasks.isEmpty {
-                            self.pendingTasks = newTasks + self.pendingTasks // If there are new tasks, perform them first. E.g. After creation of a file, start uploading.
-                        }
-                        self.delegate?.didFinishTask(task: task, scheduler: self)
-                    case .failure(let error):
-                        self.delegate?.onError(error: error, task: task, scheduler: self)
-                    }
-                    self.checkProcessNextTask()
+            task.run(completed: self.completion(for: task))
+        }
+    }
+
+    private func completion(for task: ScheduledTask, adopted: Bool = false) -> TaskCompletion {
+        { [weak self] result in
+            guard let self = self else { return }
+            self.queue.async {
+                let index = self.runningTasks.firstIndex(where: { $0 === task })
+                if let index {
+                    self.runningTasks.remove(at: index)
                 }
+                // Stray tasks might be canceled meanwhile.
+                let isCanceled = index == nil
+                if adopted && isCanceled { return }
+
+                switch result {
+                case .success(let newTasks):
+                    if !newTasks.isEmpty && !isCanceled {
+                        self.pendingTasks = newTasks + self.pendingTasks // If there are new tasks, perform them first. E.g. After creation of a file, start uploading.
+                    }
+                    self.delegate?.didFinishTask(task: task, scheduler: self)
+                case .failure where isCanceled:
+                    break // The error is only a result of canceling, so there is nothing to store or retry.
+                case .failure(let error):
+                    // Added right here, so that there is no moment in which the upload seems to have no task.
+                    if let nextTask = self.delegate?.onError(error: error, task: task, scheduler: self) {
+                        self.pendingTasks.append(nextTask)
+                    }
+                }
+                self.checkProcessNextTask()
             }
         }
-    }    
-    
+    }
+
     /// Get first available task, removes it from current tasks
     /// - Returns: First next task, or nil if tasks are empty
     private func extractFirstTask() -> ScheduledTask? {

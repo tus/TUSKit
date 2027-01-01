@@ -62,6 +62,7 @@ final class TUSClient_DelegateTests: XCTestCase {
         prepareNetworkForFailingUploads(testID: mockTestID)
         // Even when retrying, start should only be called once.
         let data = Fixtures.makeLargeData()
+        prepareNetworkForSuccesfulStatusCall(data: data, testID: mockTestID)
         
         try upload(data: data, shouldSucceed: false)
         

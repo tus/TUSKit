@@ -33,6 +33,7 @@ func clearDirectory(dir: URL) {
 func makeClient(storagePath: URL?,
                 supportedExtensions: [TUSProtocolExtension] = [.creation],
                 sessionIdentifier: String = "TEST",
+                chunkSize: Int = 500 * 1024,
                 mockTestID: String? = nil) -> TUSClient {
     let liveDemoPath = URL(string: "https://tusd.tusdemo.net/files")!
     
@@ -49,6 +50,7 @@ func makeClient(storagePath: URL?,
                                    sessionIdentifier: sessionIdentifier,
                                    sessionConfiguration: configuration,
                                    storageDirectory: storagePath,
+                                   chunkSize: chunkSize,
                                    supportedExtensions: supportedExtensions)
         return client
     } catch {

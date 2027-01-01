@@ -45,8 +45,6 @@ final class TUSClientInternalTests: XCTestCase {
         super.tearDown()
         MockURLProtocol.reset(testID: mockTestID)
         clearDirectory(dir: fullStoragePath)
-        let cacheDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        clearDirectory(dir: cacheDir)
         do {
             try client.reset()
         } catch {
@@ -116,7 +114,7 @@ final class TUSClientInternalTests: XCTestCase {
         let expectation = expectation(description: "delegate receives file error with id")
         tusDelegate.fileErrorExpectation = expectation
 
-        client.onError(error: TUSClientError.couldNotStoreFileMetadata(underlyingError: FilesError.relatedFileNotFound),
+        _ = client.onError(error: TUSClientError.couldNotStoreFileMetadata(underlyingError: FilesError.relatedFileNotFound),
                        task: creationTask,
                        scheduler: scheduler)
 
@@ -180,11 +178,29 @@ final class TUSClientInternalTests: XCTestCase {
         
         XCTAssertEqual(metaData.errorCount, 0)
         
-        client.onError(error: TUSClientError.taskCancelled, task: creationTask, scheduler: scheduler)
-        
-        scheduler.queue.sync { }
+        let nextTask = client.onError(error: TUSClientError.taskCancelled, task: creationTask, scheduler: scheduler)
         
         XCTAssertEqual(metaData.errorCount, 0)
-        XCTAssertTrue(scheduler.allTasks.isEmpty)
+        XCTAssertNil(nextTask)
+    }
+    
+    func testStatusTaskReportsAFinishedUploadOnlyOnce() throws {
+        let metaData = try storeFiles()
+        metaData.uploadedRange = 0..<data.count
+        client.uploads[metaData.id] = metaData
+        let statusTask = StatusTask(api: TUSAPI(session: URLSession(configuration: .ephemeral)),
+                                    remoteDestination: metaData.uploadURL,
+                                    metaData: metaData,
+                                    files: files,
+                                    chunkSize: nil,
+                                    headerGenerator: HeaderGenerator(handler: nil))
+        
+        client.handleFinishedStatusTask(statusTask)
+        client.handleFinishedStatusTask(statusTask)
+        
+        let flush = expectation(description: "reporting queue flushed")
+        client.reportingQueue.async { flush.fulfill() }
+        waitForExpectations(timeout: 1)
+        XCTAssertEqual(1, tusDelegate.finishedUploads.count)
     }
 }
